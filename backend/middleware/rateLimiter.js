@@ -6,6 +6,7 @@ const apiLimiter = rateLimit({
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => req.ip, // Express will use trust proxy setting
 });
 
 const aiLimiter = rateLimit({
@@ -14,6 +15,7 @@ const aiLimiter = rateLimit({
   message: { error: 'Too many AI requests, please slow down.' },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => req.ip, // Express will use trust proxy setting
 });
 
 const authLimiter = rateLimit({
@@ -22,6 +24,7 @@ const authLimiter = rateLimit({
   message: { error: 'Too many auth attempts, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => req.ip, // Express will use trust proxy setting
 });
 
 module.exports = { apiLimiter, aiLimiter, authLimiter };
