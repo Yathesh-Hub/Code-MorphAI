@@ -89,7 +89,11 @@ const forgotPassword = async (req, res) => {
       .eq('email', email)
       .single();
 
-    if (error || !user) {
+    if (error && error.code !== 'PGRST116') {
+      throw error;
+    }
+
+    if (!user) {
       return res.json({ message: 'If an account with that email exists, an OTP has been sent.' });
     }
 
