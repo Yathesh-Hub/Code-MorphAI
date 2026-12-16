@@ -1,3 +1,4 @@
+const https = require('https');
 const nodemailer = require('nodemailer');
 
 let _transporter = null;
@@ -15,6 +16,8 @@ const getTransporter = async () => {
           pass: process.env.SMTP_PASS,
         },
       });
+    } else if (process.env.NODE_ENV === 'production') {
+      throw new Error('Email provider is not configured for production (set EMAIL_PROVIDER=brevo and BREVO_API_KEY, or SMTP_HOST)');
     } else {
       // For development, create Ethereal test account
       const testAccount = await nodemailer.createTestAccount();
@@ -113,6 +116,39 @@ const buildHtml = (otp) => `
 </html>
 `;
 
+const postJson = (url, headers, body) =>
+  new Promise((resolve, reject) => {
+    const payload = JSON.stringify(body);
+    const req = https.request(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'content-length': Buffer.byteLength(payload),
+        },
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (chunk) => {
+          raw += chunk;
+        });
+        res.on('end', () => {
+          let data = {};
+          try {
+            data = raw ? JSON.parse(raw) : {};
+          } catch (_) {
+            data = {};
+          }
+          resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, data });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+
 const sendViaBrevo = async ({ to, subject, html }) => {
   const apiKey = process.env.BREVO_API_KEY;
   if (!apiKey) {
@@ -122,14 +158,14 @@ const sendViaBrevo = async ({ to, subject, html }) => {
   const senderEmail = process.env.EMAIL_FROM || 'noreply@codemorph.ai';
   const senderName = process.env.EMAIL_FROM_NAME || 'CodeMorph AI';
 
-  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
-    method: 'POST',
-    headers: {
+  const response = await postJson(
+    'https://api.brevo.com/v3/smtp/email',
+    {
       accept: 'application/json',
       'api-key': apiKey,
       'content-type': 'application/json',
     },
-    body: JSON.stringify({
+    {
       sender: {
         name: senderName,
         email: senderEmail,
@@ -137,15 +173,14 @@ const sendViaBrevo = async ({ to, subject, html }) => {
       to: [{ email: to }],
       subject,
       htmlContent: html,
-    }),
-  });
+    }
+  );
 
-  const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.message || `Brevo API error (${response.status})`);
+    throw new Error(response.data.message || `Brevo API error (${response.status})`);
   }
 
-  return { messageId: data.messageId };
+  return { messageId: response.data.messageId };
 };
 
 const sendOtpEmail = async (to, otp) => {
@@ -156,7 +191,9 @@ const sendOtpEmail = async (to, otp) => {
 
     const subject = 'Password Reset OTP - CodeMorph AI';
     const html = buildHtml(otp);
-    const provider = (process.env.EMAIL_PROVIDER || '').toLowerCase();
+    const provider = (process.env.EMAIL_PROVIDER || (process.env.BREVO_API_KEY ? 'brevo' : ''))
+      .trim()
+      .toLowerCase();
 
     let result;
     if (provider === 'brevo') {
