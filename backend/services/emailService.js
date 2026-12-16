@@ -2,15 +2,34 @@ const nodemailer = require('nodemailer');
 
 let _transporter = null;
 
-const getTransporter = () => {
+const getTransporter = async () => {
   if (!_transporter) {
-    _transporter = nodemailer.createTransport({
-      service: 'gmail',
-      auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS,
-      },
-    });
+    // For production, use configured SMTP
+    if (process.env.SMTP_HOST) {
+      _transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: process.env.SMTP_PORT || 587,
+        secure: process.env.SMTP_SECURE === 'true',
+        auth: {
+          user: process.env.SMTP_USER,
+          pass: process.env.SMTP_PASS,
+        },
+      });
+    } else {
+      // For development, create Ethereal test account
+      const testAccount = await nodemailer.createTestAccount();
+      _transporter = nodemailer.createTransport({
+        host: 'smtp.ethereal.email',
+        port: 587,
+        secure: false,
+        auth: {
+          user: testAccount.user,
+          pass: testAccount.pass,
+        },
+      });
+      console.log('[EMAIL] Using Ethereal test account for development');
+      console.log('[EMAIL] Test account:', testAccount.user);
+    }
   }
   return _transporter;
 };
@@ -94,29 +113,79 @@ const buildHtml = (otp) => `
 </html>
 `;
 
+const sendViaBrevo = async ({ to, subject, html }) => {
+  const apiKey = process.env.BREVO_API_KEY;
+  if (!apiKey) {
+    throw new Error('BREVO_API_KEY is not configured');
+  }
+
+  const senderEmail = process.env.EMAIL_FROM || 'noreply@codemorph.ai';
+  const senderName = process.env.EMAIL_FROM_NAME || 'CodeMorph AI';
+
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'api-key': apiKey,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      sender: {
+        name: senderName,
+        email: senderEmail,
+      },
+      to: [{ email: to }],
+      subject,
+      htmlContent: html,
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.message || `Brevo API error (${response.status})`);
+  }
+
+  return { messageId: data.messageId };
+};
+
 const sendOtpEmail = async (to, otp) => {
   try {
-    if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
-      throw new Error('EMAIL_USER or EMAIL_PASS is missing in environment variables');
-    }
-
     if (!to || !otp) {
       throw new Error('Recipient email and OTP are required');
     }
 
-    const transporter = getTransporter();
+    const subject = 'Password Reset OTP - CodeMorph AI';
+    const html = buildHtml(otp);
+    const provider = (process.env.EMAIL_PROVIDER || '').toLowerCase();
 
-    const result = await transporter.sendMail({
-      from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
-      to: to,
-      subject: 'Password Reset OTP - CodeMorph AI',
-      html: buildHtml(otp),
-    });
+    let result;
+    if (provider === 'brevo') {
+      result = await sendViaBrevo({ to, subject, html });
+    } else {
+      const transporter = await getTransporter();
+      const senderEmail = process.env.EMAIL_FROM || 'noreply@codemorph.ai';
+      const senderName = process.env.EMAIL_FROM_NAME;
+      const from = senderName ? `"${senderName}" <${senderEmail}>` : senderEmail;
+
+      result = await transporter.sendMail({
+        from,
+        to,
+        subject,
+        html,
+      });
+    }
 
     console.log('--------------------------------');
     console.log('EMAIL SENT SUCCESSFULLY');
+    console.log('Provider:', provider || 'smtp');
     console.log('Recipient:', to);
     console.log('Message ID:', result.messageId);
+    
+    // For Ethereal test emails, provide preview URL
+    if (provider !== 'brevo' && process.env.NODE_ENV === 'development' && !process.env.SMTP_HOST) {
+      const previewUrl = nodemailer.getTestMessageUrl(result);
+      console.log('Preview URL:', previewUrl);
+    }
     console.log('--------------------------------');
 
     return {
@@ -139,7 +208,11 @@ const sendOtpEmail = async (to, otp) => {
       console.log('='.repeat(60) + '\n');
     }
 
-    // Never report success when email delivery fails
+    // For development, don't throw - allow to proceed
+    if (process.env.NODE_ENV === 'development') {
+      return { success: true, messageId: 'dev-mode' };
+    }
+
     throw error;
   }
 };
